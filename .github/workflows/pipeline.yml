@@ -3,14 +3,17 @@ name: Tourism Project Pipeline
 on:
   push:
     branches:
-      - main  # Automatically triggers on push to the main branch
-  workflow_dispatch:  # lets you click "Run workflow" in the Actions tab
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
-
   register-dataset:
     runs-on: ubuntu-latest
     steps:
@@ -19,9 +22,11 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install Dependencies
-        run: <add_code_here>
+        run: |
+          pip install -r requirements.txt
       - name: Register Dataset
-        run: <add_code_here>
+        run: |
+          python tourism_project/model_building/data_register.py
       - name: Upload Registered Dataset
         uses: actions/upload-artifact@v4
         with:
@@ -37,9 +42,11 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install Dependencies
-        run: <add_code_here>
+        run: |
+          pip install -r requirements.txt
       - name: Run Data Preparation
-        run: <add_code_here>
+        run: |
+          python tourism_project/model_building/prep.py
       - name: Upload Train Test Splits
         uses: actions/upload-artifact@v4
         with:
@@ -50,30 +57,52 @@ jobs:
             ytrain.csv
             ytest.csv
 
-  model-traning:
+  model-training:
     needs: data-prep
     runs-on: ubuntu-latest
+    env:
+      MLFLOW_TRACKING_URI: http://localhost:5000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install Dependencies
-        run: <add_code_here>
+        run: |
+          pip install -r requirements.txt
       - name: Download Train Test Splits
         uses: actions/download-artifact@v4
         with:
           name: data-splits
       - name: Start MLflow Server
         run: |
-          nohup mlflow ui --host 0.0.0.0 --port 5000 &  # Run MLflow UI in the background
-          sleep 5  # Wait for a moment to let the server starts
+          nohup mlflow ui --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow.db > mlflow.log 2>&1 &
+          # wait until the server answers (up to 60s) instead of a fixed sleep
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:5000/health && break
+            sleep 2
+          done
       - name: Model Building
-        run: <add_code_here>
-      - name: Commit Trained Model
+        run: |
+          python tourism_project/model_building/train.py
+      - name: Upload MLflow Tracking Data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-experiments
+          path: |
+            mlflow.db
+            mlflow.log
+          if-no-files-found: ignore
+      - name: Commit and Push Trained Model
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add <add_code_here>   # path to the saved model file
-          git commit -m "Add trained model [skip ci]" || echo "No changes to commit"
-          git push
+          git add tourism_project/deployment/best_model.pkl
+          if ! git diff --cached --quiet; then
+            git commit -m "Add trained model [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "No changes to commit"
+          fi
