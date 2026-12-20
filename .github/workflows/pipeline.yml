@@ -79,9 +79,10 @@ jobs:
           nohup mlflow ui --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow.db > mlflow.log 2>&1 &
           # wait until the server answers (up to 60s) instead of a fixed sleep
           for i in $(seq 1 30); do
-            curl -sf http://localhost:5000/health && break
+            curl -sf http://localhost:5000/health && exit 0
             sleep 2
           done
+          echo "MLflow server did not start. Log:"; cat mlflow.log; exit 1
       - name: Model Building
         run: |
           python tourism_project/model_building/train.py
